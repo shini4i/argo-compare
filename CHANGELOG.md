@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The container image now ships Helm 3.22.2, kubeconform 0.8.0 and diff-so-fancy 1.4.14 on Alpine 3.25.0.
+
 ## [0.10.0] - 2026-09-14
 
 ### Added
