@@ -26,7 +26,7 @@ Bash example:
 export REPO_CREDS_EXAMPLE='{"url":"https://charts.example.com","username":"username","password":"password"}'
 ```
 
-`argo-compare` scans every `REPO_CREDS_*` variable and applies the entry whose `url` matches the `repoURL` of the Application being rendered.
+`argo-compare` scans every `REPO_CREDS_*` variable and applies the entry whose `url` matches the `repoURL` of the Application being rendered. A variable that does not hold valid JSON fails the run with an error naming it, such as `parse REPO_CREDS_EXAMPLE: unexpected end of JSON input`.
 
 The same credential matching also applies to HTTP(S) dependency repositories listed in `Chart.yaml` when `helm dependency build` runs for path-based sources — set a `REPO_CREDS_*` entry per private subchart repository.
 
