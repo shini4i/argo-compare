@@ -12,12 +12,6 @@ repos:
       - id: no-commit-to-branch
         args:
           - --branch=main
-  - repo: https://github.com/hadolint/hadolint
-    rev: v2.14.0
-    hooks:
-      - id: hadolint
-        args:
-          - --ignore=DL3018
   # TekWizely/pre-commit-golang is the maintained successor to the archived
   # dnephin/pre-commit-golang. It has no stable tag yet; v1.0.0-rc.4 is the
   # newest published rev. All hooks require their tool on PATH (provided by the

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -263,10 +264,14 @@ func TestCollectRepoCredentialsInvalidJSON(t *testing.T) {
 	require.NoError(t, err)
 
 	// Set invalid JSON environment variable
-	t.Setenv("REPO_CREDS_INVALID", `not valid json`)
+	t.Setenv("REPO_CREDS_INVALID", `{"url":"https://example.com","password":"s3cr3t"`)
 
 	err = appInstance.collectRepoCredentials()
 	require.Error(t, err)
+	assert.Contains(t, err.Error(), "parse REPO_CREDS_INVALID:")
+	assert.NotContains(t, err.Error(), "s3cr3t")
+	var syntaxErr *json.SyntaxError
+	assert.ErrorAs(t, err, &syntaxErr)
 }
 
 func TestDefaultCommentPosterFactoryNilConfig(t *testing.T) {
