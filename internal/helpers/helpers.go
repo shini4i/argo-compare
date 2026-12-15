@@ -86,6 +86,10 @@ type RetryConfig struct {
 	MaxDelay time.Duration
 	// Multiplier is the factor by which the delay increases after each retry.
 	Multiplier float64
+	// OnRetry, when set, is called after a failed attempt that will be retried,
+	// with the 1-based attempt number, its error and the wait before the next
+	// attempt. It is not called for the last attempt or for a permanent error.
+	OnRetry func(attempt int, err error, delay time.Duration)
 }
 
 // DefaultRetryConfig returns a RetryConfig configured with sensible defaults for retrying operations.
@@ -128,34 +132,22 @@ func IsPermanent(err error) bool {
 	return errors.As(err, &permErr)
 }
 
-// WithRetry executes the given function with retry logic using exponential backoff.
-// It respects context cancellation and returns early if the context is cancelled.
-// If the function returns a PermanentError, retry is skipped and the error is returned immediately.
-// WithRetry executes fn repeatedly according to cfg, applying exponential backoff and respecting context cancellation.
-//
-// WithRetry normalizes cfg (ensuring at least one attempt and a multiplier of at least 1), then calls fn up to
-// cfg.MaxAttempts times. It waits with an initial delay of cfg.InitialDelay and multiplies the delay by cfg.Multiplier
-// between attempts, capping at cfg.MaxDelay. It returns immediately if ctx is cancelled or if fn returns a PermanentError.
-//
-// On success, it returns nil. If the context is cancelled before or during attempts, it returns ctx.Err(). If all
-// attempts fail (or a permanent error is returned by fn), it returns the last error produced by fn.
+// WithRetry calls fn up to cfg.MaxAttempts times with exponential backoff, calling cfg.OnRetry
+// before each wait. It stops early on a PermanentError (returned as is) or a cancelled ctx
+// (returns ctx.Err()). It returns nil on success, otherwise the last error from fn. A cfg with
+// fewer than one attempt or a multiplier below 1 is raised to those minimums.
 func WithRetry(ctx context.Context, cfg RetryConfig, fn func() error) error {
-	if cfg.MaxAttempts < 1 {
-		cfg.MaxAttempts = 1
-	}
-	if cfg.Multiplier < 1 {
-		cfg.Multiplier = 1
+	cfg = withMinimums(cfg)
+
+	// Later attempts are covered by the check before each wait and by sleepContext.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	var lastErr error
 	delay := cfg.InitialDelay
 
 	for attempt := 1; attempt <= cfg.MaxAttempts; attempt++ {
-		// Check context before each attempt
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
 		lastErr = fn()
 		if lastErr == nil {
 			return nil
@@ -171,19 +163,51 @@ func WithRetry(ctx context.Context, cfg RetryConfig, fn func() error) error {
 			break
 		}
 
-		// Wait with context cancellation support
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(delay):
+		// A run cancelled during fn will not retry, so it must not announce one.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if cfg.OnRetry != nil {
+			cfg.OnRetry(attempt, lastErr, delay)
 		}
 
-		// Increase delay for next iteration (exponential backoff)
-		delay = time.Duration(float64(delay) * cfg.Multiplier)
-		if delay > cfg.MaxDelay {
-			delay = cfg.MaxDelay
+		if err := sleepContext(ctx, delay); err != nil {
+			return err
 		}
+		delay = nextDelay(delay, cfg)
 	}
 
 	return lastErr
+}
+
+// withMinimums returns cfg with MaxAttempts raised to at least 1 and Multiplier to at least 1.
+func withMinimums(cfg RetryConfig) RetryConfig {
+	if cfg.MaxAttempts < 1 {
+		cfg.MaxAttempts = 1
+	}
+	if cfg.Multiplier < 1 {
+		cfg.Multiplier = 1
+	}
+	return cfg
+}
+
+// sleepContext waits for d, or less if ctx is cancelled first. It returns ctx.Err(), which is
+// nil unless ctx was cancelled by the time the wait ends.
+func sleepContext(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		// Both cases can be ready at once; a cancel must still win.
+		return ctx.Err()
+	}
+}
+
+// nextDelay returns delay grown by cfg.Multiplier and capped at cfg.MaxDelay.
+func nextDelay(delay time.Duration, cfg RetryConfig) time.Duration {
+	next := time.Duration(float64(delay) * cfg.Multiplier)
+	if next > cfg.MaxDelay {
+		return cfg.MaxDelay
+	}
+	return next
 }
