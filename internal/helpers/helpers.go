@@ -137,22 +137,17 @@ func IsPermanent(err error) bool {
 // (returns ctx.Err()). It returns nil on success, otherwise the last error from fn. A cfg with
 // fewer than one attempt or a multiplier below 1 is raised to those minimums.
 func WithRetry(ctx context.Context, cfg RetryConfig, fn func() error) error {
-	if cfg.MaxAttempts < 1 {
-		cfg.MaxAttempts = 1
-	}
-	if cfg.Multiplier < 1 {
-		cfg.Multiplier = 1
+	cfg = withMinimums(cfg)
+
+	// Later attempts are covered by the check before each wait and by sleepContext.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	var lastErr error
 	delay := cfg.InitialDelay
 
 	for attempt := 1; attempt <= cfg.MaxAttempts; attempt++ {
-		// Check context before each attempt
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
 		lastErr = fn()
 		if lastErr == nil {
 			return nil
@@ -168,6 +163,10 @@ func WithRetry(ctx context.Context, cfg RetryConfig, fn func() error) error {
 			break
 		}
 
+		// A run cancelled during fn will not retry, so it must not announce one.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if cfg.OnRetry != nil {
 			cfg.OnRetry(attempt, lastErr, delay)
 		}
@@ -181,13 +180,26 @@ func WithRetry(ctx context.Context, cfg RetryConfig, fn func() error) error {
 	return lastErr
 }
 
-// sleepContext waits for d, returning ctx.Err() early if ctx is cancelled first.
+// withMinimums returns cfg with MaxAttempts raised to at least 1 and Multiplier to at least 1.
+func withMinimums(cfg RetryConfig) RetryConfig {
+	if cfg.MaxAttempts < 1 {
+		cfg.MaxAttempts = 1
+	}
+	if cfg.Multiplier < 1 {
+		cfg.Multiplier = 1
+	}
+	return cfg
+}
+
+// sleepContext waits for d, or less if ctx is cancelled first. It returns ctx.Err(), which is
+// nil unless ctx was cancelled by the time the wait ends.
 func sleepContext(ctx context.Context, d time.Duration) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-time.After(d):
-		return nil
+		// Both cases can be ready at once; a cancel must still win.
+		return ctx.Err()
 	}
 }
 

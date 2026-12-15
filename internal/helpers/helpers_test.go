@@ -324,3 +324,25 @@ func TestNextDelay(t *testing.T) {
 		})
 	}
 }
+
+func TestWithRetryDoesNotCallOnRetryAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	called := false
+	cfg := RetryConfig{
+		MaxAttempts:  3,
+		InitialDelay: 1 * time.Millisecond,
+		MaxDelay:     10 * time.Millisecond,
+		Multiplier:   2.0,
+		OnRetry:      func(int, error, time.Duration) { called = true },
+	}
+
+	err := WithRetry(ctx, cfg, func() error {
+		cancel()
+		return errors.New("interrupted")
+	})
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.False(t, called, "a cancelled run must not announce a retry")
+}
