@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AWS ECR credentials are requested only for a `repoURL` whose host is exactly an ECR registry host.
 - A `repoURL` or `chart` containing a `.` or `..` path segment is refused.
 - A path-based source whose `path` runs through a symlinked directory is refused, as a symlink inside the chart already was.
+- The container image now ships Helm 3.22.2, kubeconform 0.8.0 and diff-so-fancy 1.4.14 on Alpine 3.25.0.
+
+### Fixed
+
+- A `REPO_CREDS_*` variable holding invalid JSON now fails with an error naming the variable, such as `parse REPO_CREDS_FOO: unexpected end of JSON input`. The bare JSON error gave no hint which credential was broken.
 
 ## [0.10.0] - 2026-09-14
 

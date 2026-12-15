@@ -585,7 +585,9 @@ func (a *App) flushComments(ctx context.Context) error {
 	}.PresentSections(ctx, sections)
 }
 
-// collectRepoCredentials loads repository credentials from environment variables.
+// collectRepoCredentials loads repository credentials from REPO_CREDS_* environment variables.
+// It returns an error naming the first variable whose value is not valid JSON. The value
+// is not added to the message, since it holds a credential.
 func (a *App) collectRepoCredentials() error {
 	a.logger.Debug("===> Collecting repo credentials")
 
@@ -594,9 +596,10 @@ func (a *App) collectRepoCredentials() error {
 			continue
 		}
 
+		name, value, _ := strings.Cut(env, "=")
 		var repoCreds models.RepoCredentials
-		if err := json.Unmarshal([]byte(strings.SplitN(env, "=", 2)[1]), &repoCreds); err != nil {
-			return err
+		if err := json.Unmarshal([]byte(value), &repoCreds); err != nil {
+			return fmt.Errorf("parse %s: %w", name, err)
 		}
 		a.repoCredentials = append(a.repoCredentials, repoCreds)
 	}
