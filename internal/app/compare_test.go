@@ -28,6 +28,18 @@ func (f failingMasker) Mask([]byte) ([]byte, bool, error) {
 	return nil, false, f.err
 }
 
+// stubGlobber answers each pattern by its final path element, for example "*.yml".
+type stubGlobber struct {
+	matches map[string][]string
+	errs    map[string]error
+}
+
+// Glob implements ports.Globber from the configured matches and errors.
+func (s stubGlobber) Glob(pattern string) ([]string, error) {
+	base := filepath.Base(pattern)
+	return s.matches[base], s.errs[base]
+}
+
 const (
 	appManifestYAML = `apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -198,6 +210,38 @@ func TestCompareExecuteIncludesYmlManifests(t *testing.T) {
 	assert.Equal(t, "/example/templates/statefulset.yml", result.Changed[0].File.Name)
 	assert.Contains(t, result.Changed[0].Diff, "+    side: src")
 	assert.NotContains(t, result.Changed[0].Diff, "helm.sh/chart")
+}
+
+func TestCompareGlobManifests(t *testing.T) {
+	globErr := fmt.Errorf("glob failed")
+
+	t.Run("merges matches from both patterns", func(t *testing.T) {
+		compare := Compare{Globber: stubGlobber{matches: map[string][]string{
+			"*.yml": {"/root/a.yml"},
+		}}}
+
+		files, err := compare.globManifests("/root")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"/root/a.yml"}, files)
+	})
+
+	t.Run("returns an error from the first pattern", func(t *testing.T) {
+		compare := Compare{Globber: stubGlobber{errs: map[string]error{"*.yaml": globErr}}}
+
+		_, err := compare.globManifests("/root")
+		assert.ErrorIs(t, err, globErr)
+	})
+
+	t.Run("returns an error from the second pattern after the first matched", func(t *testing.T) {
+		compare := Compare{Globber: stubGlobber{
+			matches: map[string][]string{"*.yaml": {"/root/a.yaml"}},
+			errs:    map[string]error{"*.yml": globErr},
+		}}
+
+		files, err := compare.globManifests("/root")
+		assert.ErrorIs(t, err, globErr)
+		assert.Nil(t, files)
+	})
 }
 
 func TestCompareExecuteProducesDiffs(t *testing.T) {

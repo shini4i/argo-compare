@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chart templates that render to a `.yml` file are now compared. Only `.yaml` output was diffed before, so a change to a `.yml` template was reported as no change.
 - A `REPO_CREDS_*` variable holding invalid JSON now fails with an error naming the variable, such as `parse REPO_CREDS_FOO: unexpected end of JSON input`. The bare JSON error gave no hint which credential was broken.
 
+### Security
+
+- Build with Go 1.26.12 and `golang.org/x/net` 0.65.0, which fix the `net/http` advisories GO-2026-7051 and GO-2026-7052.
+
 ## [0.10.0] - 2026-09-14
 
 ### Added
