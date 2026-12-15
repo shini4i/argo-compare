@@ -3,6 +3,7 @@ package helpers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -255,4 +256,71 @@ func TestPermanentErrorUnwrap(t *testing.T) {
 	var permErr *PermanentError
 	require.True(t, errors.As(permanentErr, &permErr))
 	assert.Equal(t, originalErr, permErr.Unwrap())
+}
+
+func TestWithRetryCallsOnRetryOnlyWhenAnotherAttemptFollows(t *testing.T) {
+	type retryCall struct {
+		attempt int
+		err     string
+		delay   time.Duration
+	}
+	var calls []retryCall
+	cfg := RetryConfig{
+		MaxAttempts:  3,
+		InitialDelay: 1 * time.Millisecond,
+		MaxDelay:     10 * time.Millisecond,
+		Multiplier:   2.0,
+		OnRetry: func(attempt int, err error, delay time.Duration) {
+			calls = append(calls, retryCall{attempt: attempt, err: err.Error(), delay: delay})
+		},
+	}
+
+	attempts := 0
+	err := WithRetry(context.Background(), cfg, func() error {
+		attempts++
+		return fmt.Errorf("failure %d", attempts)
+	})
+
+	require.Error(t, err)
+	assert.Equal(t, []retryCall{
+		{attempt: 1, err: "failure 1", delay: 1 * time.Millisecond},
+		{attempt: 2, err: "failure 2", delay: 2 * time.Millisecond},
+	}, calls, "the last failed attempt must not be reported as a retry")
+}
+
+func TestWithRetryDoesNotCallOnRetryForPermanentError(t *testing.T) {
+	called := false
+	cfg := RetryConfig{
+		MaxAttempts:  3,
+		InitialDelay: 1 * time.Millisecond,
+		MaxDelay:     10 * time.Millisecond,
+		Multiplier:   2.0,
+		OnRetry:      func(int, error, time.Duration) { called = true },
+	}
+
+	err := WithRetry(context.Background(), cfg, func() error {
+		return WrapPermanent(errors.New("do not retry"))
+	})
+
+	require.Error(t, err)
+	assert.False(t, called)
+}
+
+func TestNextDelay(t *testing.T) {
+	cases := []struct {
+		name       string
+		delay      time.Duration
+		multiplier float64
+		want       time.Duration
+	}{
+		{name: "grows below the cap", delay: 1 * time.Millisecond, multiplier: 2, want: 2 * time.Millisecond},
+		{name: "capped at MaxDelay", delay: 8 * time.Millisecond, multiplier: 2, want: 10 * time.Millisecond},
+		{name: "multiplier of one keeps the delay", delay: 5 * time.Millisecond, multiplier: 1, want: 5 * time.Millisecond},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := RetryConfig{MaxDelay: 10 * time.Millisecond, Multiplier: tc.multiplier}
+			assert.Equal(t, tc.want, nextDelay(tc.delay, cfg))
+		})
+	}
 }

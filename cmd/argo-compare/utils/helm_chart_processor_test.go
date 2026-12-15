@@ -209,7 +209,7 @@ func TestDownloadHelmChart_HTTPRepoUpdateFailure(t *testing.T) {
 		"repo", "update", pullRepoName,
 		"--repository-config", gomock.Any(),
 		"--repository-cache", gomock.Any()).
-		Return("", "index fetch failed", errors.New("index fetch failed")).Times(3)
+		Return("", "Error: index fetch failed: 401\n", errors.New("exit status 1")).Times(3)
 
 	req := ports.ChartDownloadRequest{
 		CacheDir:       filepath.Join(cacheDir, "cache"),
@@ -220,6 +220,7 @@ func TestDownloadHelmChart_HTTPRepoUpdateFailure(t *testing.T) {
 	err := helmChartProcessor.DownloadHelmChart(context.Background(), deps, req)
 	assert.ErrorIs(t, err, ErrFailedToDownloadChart)
 	assert.Contains(t, err.Error(), "update repo index for")
+	assert.Contains(t, err.Error(), "index fetch failed: 401", "helm's stderr must reach the final error")
 }
 
 func TestWriteRepoEntriesConfig(t *testing.T) {
@@ -286,6 +287,68 @@ func TestDownloadHelmChart_HTTPFailedDownload(t *testing.T) {
 	}
 	err := helmChartProcessor.DownloadHelmChart(context.Background(), deps, req)
 	assert.ErrorIsf(t, err, ErrFailedToDownloadChart, "expected error %v, got %v", ErrFailedToDownloadChart, err)
+	assert.Contains(t, err.Error(), "dummy error message", "the final error must carry helm's own message")
+}
+
+func TestHelmFailure(t *testing.T) {
+	base := errors.New("exit status 1")
+
+	assert.Same(t, base, helmFailure(base, " \n"), "empty stderr must leave the error unchanged")
+	assert.Same(t, base, helmFailure(base, "Error:\n"), "a bare Error: prefix carries no reason")
+
+	err := helmFailure(base, "WARNING: config is group-readable\nError: repo cannot be reached: unexpected EOF\n")
+	require.ErrorIs(t, err, base)
+	assert.Equal(t,
+		"exit status 1: WARNING: config is group-readable; repo cannot be reached: unexpected EOF",
+		err.Error(), "every stderr line must be kept on one line without helm's Error: prefix")
+}
+
+func TestDownloadHelmChart_HTTPTransientFailureIsReportedAsRetry(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	var logBuf strings.Builder
+	logger.RedirectForTest(t, &logBuf)
+
+	helmChartProcessor := RealHelmChartProcessor{Log: logger.New("test")}
+	cacheDir := t.TempDir()
+
+	mockGlobber := mocks.NewMockGlobber(ctrl)
+	mockCmdRunner := mocks.NewMockCmdRunner(ctrl)
+	deps := ports.HelmDeps{CmdRunner: mockCmdRunner, Globber: mockGlobber}
+
+	mockGlobber.EXPECT().Glob(gomock.Any()).Return([]string{}, nil)
+	pull := func() *gomock.Call {
+		return mockCmdRunner.EXPECT().Run(gomock.Any(), "helm",
+			"pull",
+			"--repo", "https://chart.example.com",
+			"ingress-nginx",
+			"--version", "3.34.0",
+			"--destination", gomock.Any())
+	}
+	gomock.InOrder(
+		pull().Return("", "Error: looks like \"https://chart.example.com\" is not a valid chart repository or cannot be reached: unexpected EOF\n",
+			&exec.ExitError{ProcessState: &os.ProcessState{}}),
+		pull().Return("", "", nil),
+	)
+
+	req := ports.ChartDownloadRequest{
+		CacheDir:       filepath.Join(cacheDir, "cache"),
+		RepoURL:        "https://chart.example.com",
+		ChartName:      "ingress-nginx",
+		TargetRevision: "3.34.0",
+	}
+	err := helmChartProcessor.DownloadHelmChart(context.Background(), deps, req)
+	require.NoError(t, err)
+
+	out := logBuf.String()
+	assert.Contains(t, out, "attempt 1/3")
+	assert.Contains(t, out, "retrying in 1s")
+	assert.Contains(t, out, "unexpected EOF", "the reason for the retry must stay visible")
+	for _, line := range strings.Split(out, "\n") {
+		assert.False(t, strings.HasPrefix(line, "Error:"),
+			"a recovered failure must not be printed as a bare helm error: %q", line)
+	}
 }
 
 func TestDownloadHelmChart_OCIWithCredentials(t *testing.T) {
@@ -360,6 +423,51 @@ func TestDownloadHelmChart_OCIWithoutCredentials(t *testing.T) {
 	}
 	err := helmChartProcessor.DownloadHelmChart(context.Background(), deps, req)
 	assert.NoError(t, err)
+}
+
+func TestDownloadHelmChart_OCITransientFailureIsReportedAsRetry(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	var logBuf strings.Builder
+	logger.RedirectForTest(t, &logBuf)
+
+	helmChartProcessor := RealHelmChartProcessor{Log: logger.New("test")}
+	cacheDir := t.TempDir()
+
+	mockGlobber := mocks.NewMockGlobber(ctrl)
+	mockCmdRunner := mocks.NewMockCmdRunner(ctrl)
+	deps := ports.HelmDeps{CmdRunner: mockCmdRunner, Globber: mockGlobber}
+
+	mockGlobber.EXPECT().Glob(gomock.Any()).Return([]string{}, nil)
+	pull := func() *gomock.Call {
+		return mockCmdRunner.EXPECT().Run(gomock.Any(), "helm",
+			"pull", "oci://ghcr.io/my-org/my-chart",
+			"--destination", gomock.Any(),
+			"--version", "2.0.0")
+	}
+	gomock.InOrder(
+		pull().Return("", "Error: failed to fetch manifest: unexpected EOF\n",
+			&exec.ExitError{ProcessState: &os.ProcessState{}}),
+		pull().Return("", "", nil),
+	)
+
+	req := ports.ChartDownloadRequest{
+		CacheDir:       filepath.Join(cacheDir, "cache"),
+		RepoURL:        "ghcr.io/my-org",
+		ChartName:      "my-chart",
+		TargetRevision: "2.0.0",
+	}
+	err := helmChartProcessor.DownloadHelmChart(context.Background(), deps, req)
+	require.NoError(t, err)
+
+	out := logBuf.String()
+	assert.Contains(t, out, "attempt 1/3")
+	assert.Contains(t, out, "unexpected EOF")
+	for _, line := range strings.Split(out, "\n") {
+		assert.False(t, strings.HasPrefix(line, "Error:"),
+			"a recovered failure must not be printed as a bare helm error: %q", line)
+	}
 }
 
 func TestDownloadHelmChart_OCIPrefixNormalization(t *testing.T) {

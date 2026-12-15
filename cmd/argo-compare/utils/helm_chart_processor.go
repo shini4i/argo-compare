@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -298,15 +299,17 @@ func (g RealHelmChartProcessor) pullOCIChart(ctx context.Context, cmdRunner port
 	// Pull the chart from OCI registry (no --repo, --username, --password flags).
 	pullRef := fmt.Sprintf("oci://%s/%s", req.RepoURL, req.ChartName)
 
-	retryCfg := helpers.DefaultRetryConfig()
-	err := helpers.WithRetry(ctx, retryCfg, func() error {
+	err := helpers.WithRetry(ctx, g.downloadRetryConfig(req), func() error {
 		stdout, stderr, runErr := cmdRunner.Run(ctx, "helm",
 			"pull", pullRef,
 			flagDestination, chartLocation,
 			flagVersion, req.TargetRevision)
+		if runErr != nil {
+			return helmFailure(runErr, stderr)
+		}
 
 		g.logOutput(stdout, stderr)
-		return runErr
+		return nil
 	})
 
 	if err != nil {
@@ -368,8 +371,7 @@ func (g RealHelmChartProcessor) pullHTTPChart(ctx context.Context, cmdRunner por
 		defer cleanup()
 	}
 
-	retryCfg := helpers.DefaultRetryConfig()
-	err := helpers.WithRetry(ctx, retryCfg, func() error {
+	err := helpers.WithRetry(ctx, g.downloadRetryConfig(req), func() error {
 		if hasCreds {
 			return g.pullThroughRepoConfig(ctx, cmdRunner, req, chartLocation, repoCfgPath, repoCachePath)
 		}
@@ -381,9 +383,12 @@ func (g RealHelmChartProcessor) pullHTTPChart(ctx context.Context, cmdRunner por
 			flagVersion, req.TargetRevision,
 			flagDestination, chartLocation,
 		)
+		if runErr != nil {
+			return helmFailure(runErr, stderr)
+		}
 
 		g.logOutput(stdout, stderr)
-		return runErr
+		return nil
 	})
 
 	if err != nil {
@@ -403,10 +408,10 @@ func (g RealHelmChartProcessor) pullThroughRepoConfig(ctx context.Context, cmdRu
 		flagRepositoryConfig, repoCfgPath,
 		flagRepositoryCache, repoCachePath,
 	)
-	g.logOutput(stdout, stderr)
 	if err != nil {
-		return fmt.Errorf("update repo index for %q: %w", req.RepoURL, err)
+		return fmt.Errorf("update repo index for %q: %w", req.RepoURL, helmFailure(err, stderr))
 	}
+	g.logOutput(stdout, stderr)
 
 	stdout, stderr, err = cmdRunner.Run(ctx, "helm",
 		"pull", fmt.Sprintf("%s/%s", pullRepoName, req.ChartName),
@@ -415,8 +420,41 @@ func (g RealHelmChartProcessor) pullThroughRepoConfig(ctx context.Context, cmdRu
 		flagRepositoryConfig, repoCfgPath,
 		flagRepositoryCache, repoCachePath,
 	)
+	if err != nil {
+		return helmFailure(err, stderr)
+	}
 	g.logOutput(stdout, stderr)
-	return err
+	return nil
+}
+
+// downloadRetryConfig returns the default retry policy for pulling req's chart. Each failed
+// attempt that will be retried is logged as a warning, so a failure that a later attempt
+// recovers from does not read as fatal.
+func (g RealHelmChartProcessor) downloadRetryConfig(req ports.ChartDownloadRequest) helpers.RetryConfig {
+	cfg := helpers.DefaultRetryConfig()
+	maxAttempts := cfg.MaxAttempts
+	cfg.OnRetry = func(attempt int, err error, delay time.Duration) {
+		g.Log.Warningf("Downloading version [%s] of [%s] chart: attempt %d/%d failed, retrying in %s: %v",
+			ui.Cyan(req.TargetRevision), ui.Cyan(req.ChartName), attempt, maxAttempts, delay, err)
+	}
+	return cfg
+}
+
+// helmFailure returns err with helm's stderr appended, so the error states why helm failed.
+// The stderr lines are joined with "; " and helm's "Error:" prefix is dropped from each, so
+// the message stays on one log line. err is returned unchanged when stderr is blank.
+func helmFailure(err error, stderr string) error {
+	var parts []string
+	for _, line := range strings.Split(stderr, "\n") {
+		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "Error:"))
+		if line != "" {
+			parts = append(parts, line)
+		}
+	}
+	if len(parts) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w: %s", err, strings.Join(parts, "; "))
 }
 
 // logOutput logs stdout and stderr from command execution if non-empty.

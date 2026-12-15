@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A chart download that fails and is retried is now logged as a warning, such as `attempt 1/3 failed, retrying in 1s: <reason>`. Helm's bare `Error:` line used to appear even when the next attempt succeeded, so a passing run looked like it had failed. When every attempt fails, Helm's message is part of the final error.
+
 ## [0.11.0] - 2026-12-15
 
 ### Changed
