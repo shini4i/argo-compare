@@ -41,12 +41,14 @@ func (r ComparisonResult) IsEmpty() bool {
 	return len(r.Added) == 0 && len(r.Removed) == 0 && len(r.Changed) == 0
 }
 
-// Compare analyses rendered manifest trees to produce diff results.
-const yamlGlob = "*.yaml"
+// manifestGlobs match the rendered manifests under a directory tree. `helm template`
+// keeps each template's file name, so both YAML extensions occur.
+var manifestGlobs = []string{"*.yaml", "*.yml"}
 
 // defaultOsFs is a cached instance of the OS filesystem to avoid repeated allocations.
 var defaultOsFs = afero.NewOsFs()
 
+// Compare analyses rendered manifest trees to produce diff results.
 type Compare struct {
 	Fs                 afero.Fs
 	Globber            ports.Globber
@@ -88,8 +90,8 @@ func (c *Compare) prepareFiles() error {
 		}
 	}
 
-	srcPattern := filepath.Join(c.TmpDir, "templates", TargetTypeSource, "**", yamlGlob)
-	srcFiles, err := c.Globber.Glob(srcPattern)
+	srcRoot := filepath.Join(c.TmpDir, "templates", TargetTypeSource)
+	srcFiles, err := c.globManifests(srcRoot)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return err
@@ -101,8 +103,8 @@ func (c *Compare) prepareFiles() error {
 		return err
 	}
 
-	dstPattern := filepath.Join(c.TmpDir, "templates", TargetTypeDestination, "**", yamlGlob)
-	dstFiles, err := c.Globber.Glob(dstPattern)
+	dstRoot := filepath.Join(c.TmpDir, "templates", TargetTypeDestination)
+	dstFiles, err := c.globManifests(dstRoot)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return err
@@ -115,6 +117,21 @@ func (c *Compare) prepareFiles() error {
 	}
 
 	return nil
+}
+
+// globManifests returns every rendered manifest under root, at any depth, for
+// each pattern in manifestGlobs. The first Globber error is returned unwrapped,
+// so callers can still test it with os.IsNotExist.
+func (c *Compare) globManifests(root string) ([]string, error) {
+	var files []string
+	for _, pattern := range manifestGlobs {
+		matches, err := c.Globber.Glob(filepath.Join(root, "**", pattern))
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, matches...)
+	}
+	return files, nil
 }
 
 // processFiles records manifest metadata for the supplied file set.
@@ -246,7 +263,7 @@ func (c *Compare) applyMask(content []byte) ([]byte, error) {
 
 // stripHelmLabels removes Helm-managed metadata that would otherwise produce noisy diffs.
 func (c *Compare) stripHelmLabels() error {
-	helmFiles, err := c.Globber.Glob(filepath.Join(c.TmpDir, "**", yamlGlob))
+	helmFiles, err := c.globManifests(c.TmpDir)
 	if err != nil {
 		return err
 	}

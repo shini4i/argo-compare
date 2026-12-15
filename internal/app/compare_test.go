@@ -155,6 +155,51 @@ func TestStdoutStrategyPresent(t *testing.T) {
 	assert.Contains(t, logs, "file3")
 }
 
+// TestCompareExecuteIncludesYmlManifests ensures templates rendered with a .yml
+// extension are label-stripped and diffed like .yaml ones.
+func TestCompareExecuteIncludesYmlManifests(t *testing.T) {
+	tmpDir := t.TempDir()
+	srcDir := filepath.Join(tmpDir, "templates", "src")
+	dstDir := filepath.Join(tmpDir, "templates", "dst")
+	require.NoError(t, os.MkdirAll(srcDir, 0o755))
+	require.NoError(t, os.MkdirAll(dstDir, 0o755))
+
+	write := func(dir, name, content string) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
+	}
+
+	nested := filepath.Join("example", "templates")
+	require.NoError(t, os.MkdirAll(filepath.Join(srcDir, nested), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(dstDir, nested), 0o755))
+
+	write(srcDir, "added.yml", "kind: ConfigMap\nmetadata:\n  name: added\n")
+	write(srcDir, "added.yaml", "kind: ConfigMap\nmetadata:\n  name: added-yaml\n")
+	write(dstDir, "removed.yml", "kind: ConfigMap\nmetadata:\n  name: removed\n")
+	write(srcDir, filepath.Join(nested, "statefulset.yml"), "kind: StatefulSet\nmetadata:\n  name: example\n  labels:\n    helm.sh/chart: example-2.0.0\n    side: src\n")
+	write(dstDir, filepath.Join(nested, "statefulset.yml"), "kind: StatefulSet\nmetadata:\n  name: example\n  labels:\n    helm.sh/chart: example-1.0.0\n    side: dst\n")
+
+	compare := Compare{
+		Fs:      afero.NewOsFs(),
+		Globber: utils.CustomGlobber{},
+		TmpDir:  tmpDir,
+	}
+
+	result, err := compare.Execute()
+	require.NoError(t, err)
+
+	addedNames := make([]string, 0, len(result.Added))
+	for _, added := range result.Added {
+		addedNames = append(addedNames, added.File.Name)
+	}
+	assert.ElementsMatch(t, []string{"/added.yml", "/added.yaml"}, addedNames)
+	require.Len(t, result.Removed, 1)
+	assert.Equal(t, "/removed.yml", result.Removed[0].File.Name)
+	require.Len(t, result.Changed, 1)
+	assert.Equal(t, "/example/templates/statefulset.yml", result.Changed[0].File.Name)
+	assert.Contains(t, result.Changed[0].Diff, "+    side: src")
+	assert.NotContains(t, result.Changed[0].Diff, "helm.sh/chart")
+}
+
 func TestCompareExecuteProducesDiffs(t *testing.T) {
 	tmpDir := t.TempDir()
 	srcDir := filepath.Join(tmpDir, "templates", "src")
