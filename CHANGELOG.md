@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-15
+
 ### Fixed
 
 - A chart download that fails and is retried is now logged as a warning, such as `attempt 1/3 failed, retrying in 1s: <reason>`. Helm's bare `Error:` line used to appear even when the next attempt succeeded, so a passing run looked like it had failed. When every attempt fails, Helm's message is part of the final error.
@@ -75,7 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated `golang.org/x/text` and `golang.org/x/net`, fixing denial of service on invalid UTF-8 input and on invalid DNS record parsing.
 - Builds now use the Go 1.26.7 toolchain, picking up the standard library fixes released in 1.26.6.
 
-[Unreleased]: https://github.com/shini4i/argo-compare/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/shini4i/argo-compare/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/shini4i/argo-compare/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/shini4i/argo-compare/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/shini4i/argo-compare/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/shini4i/argo-compare/compare/v0.9.1...v0.9.2
